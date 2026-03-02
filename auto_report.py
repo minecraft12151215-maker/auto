@@ -121,6 +121,8 @@ def detect_momentum(df):
         body = today['Close'] - today['Open']
         is_red_k = body > 0
         prev_vol_ma5 = df['VolMA5'].iloc[-2]
+        
+        # 爆量條件：今日成交量 >= 昨天的5日均量 1.5 倍
         is_vol_surge = today['Volume'] >= (prev_vol_ma5 * 1.5)
         
         pct_change = (today['Close'] - prev_day['Close']) / prev_day['Close']
@@ -140,15 +142,29 @@ def detect_momentum(df):
             'low': today['Low'], 'open': today['Open'], 'ma5': today['MA5']
         }
 
+        # 1. 漲停鎖死且爆量
         if is_limit_up and is_vol_surge:
             res['type'] = 'limit_up'; res['stop_loss'] = res['low']; return res
 
+        # 必須是紅K，如果連紅K都不是直接淘汰
+        if not is_red_k: return None
+        
+        # 多頭排列基本要求 (排除弱勢反彈)
         if c5 < 5.0 or today['Close'] < today['MA60'] or today['MA20'] < today['MA60']: return None
-        if not is_red_k or not (is_vol_surge or is_hammer): return None
 
-        if is_hammer: res['type'] = 'hammer'; res['stop_loss'] = res['low']; return res
-        if -0.05 <= ma20_dist <= 0.08 and today['BandWidth'] <= 15.0: res['type'] = 'sneaky'; res['stop_loss'] = res['open']; return res
-        elif 0.08 < ma20_dist <= 0.20 and c5 > 15.0: res['type'] = 'hot'; res['stop_loss'] = res['ma5']; return res
+        # 🚨 第四點修正：探底神針現在「強制要求」必須具備爆量條件 (is_vol_surge)
+        if is_hammer and is_vol_surge: 
+            res['type'] = 'hammer'; res['stop_loss'] = res['low']; return res
+            
+        # 如果不是探底神針，其餘型態也一律要求必須爆量發動
+        if not is_vol_surge: return None
+
+        # 底部突破 VCP
+        if -0.05 <= ma20_dist <= 0.08 and today['BandWidth'] <= 15.0: 
+            res['type'] = 'sneaky'; res['stop_loss'] = res['open']; return res
+        # 強勢主升段
+        elif 0.08 < ma20_dist <= 0.20 and c5 > 15.0: 
+            res['type'] = 'hot'; res['stop_loss'] = res['ma5']; return res
             
         return None
     except: return None
@@ -224,7 +240,7 @@ def create_fund_flow_chart(all_picks):
     return chart_path
 
 # ==================================================
-# 🌙 報表發送與排版 (✨ 自動分頁避開 1024 字元限制)
+# 🌙 報表發送與排版 (✨ 嚴選最強 10 檔精華版)
 # ==================================================
 async def send_night_report(channel, results):
     all_picks = results.get('hammer', []) + results.get('hot', []) + results.get('sneaky', []) + results.get('limit_up', [])
@@ -234,12 +250,11 @@ async def send_night_report(channel, results):
     if chart_path and os.path.exists(chart_path):
         chart_file = discord.File(chart_path, filename="fund_flow_chart.png")
 
-    # 取得台灣時間作為標題日期，避免伺服器時差導致日期錯誤
     tw_date = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
 
     embed = discord.Embed(
         title=f"🌙 {tw_date} AI 台股資金流向與起漲雷達", 
-        description="追蹤今日台股主力收盤籌碼，找出具備【族群共振】的起漲股！",
+        description="追蹤今日台股主力收盤籌碼，找出具備【族群共振】的嚴選起漲股！",
         color=0xe74c3c 
     )
     
@@ -263,36 +278,31 @@ async def send_night_report(channel, results):
         else: metric, icon = f"乖離:`{item['dist']:+.1f}%`", "🚀"
         return f"{icon} [`{item['id']} {item['name'][:4]}`]({link}) **${item['close']:,.2f}** `[{item['industry']}]`\n> 量:`{item['vol']:,}張 (激增 {item['vol_ratio']:.1f}倍)` | 🛡️`{stop_str}` | {metric}\n"
 
-    # ✨ 核心分頁機制：每 5 檔切成一個區塊，保證不超過 1024 字元
     def add_split_fields(embed, base_name, picks, row_type):
         if not picks:
-            return # 如果該區塊沒股票，就不加這區（保持畫面乾淨）
-            
-        chunk_size = 5
-        for i in range(0, len(picks), chunk_size):
-            chunk = picks[i:i+chunk_size]
-            content = "".join([make_row(item, row_type) for item in chunk])
-            # 如果超過 5 檔，標題自動加上 (1), (2) 以防混淆
-            field_name = f"{base_name} ({i//chunk_size + 1})" if len(picks) > chunk_size else base_name
-            embed.add_field(name=field_name, value=content, inline=False)
+            return 
+        content = "".join([make_row(item, row_type) for item in picks])
+        embed.add_field(name=base_name, value=content, inline=False)
 
-    # 依序把四個區塊塞進去（每個區塊最多抓 10 檔，並會自動切成 5+5 兩頁）
-    limit_picks = results.get('limit_up', [])[:10]
-    add_split_fields(embed, "⚡【強勢漲停特區】(無視均線)", limit_picks, 'limit_up')
+    # 1. 漲停股：取成交量最大的前 3 檔
+    limit_picks = results.get('limit_up', [])[:3]
+    add_split_fields(embed, "⚡【強勢漲停特區】(最強 3 檔)", limit_picks, 'limit_up')
 
-    hammer_picks = results.get('hammer', [])[:10]
-    add_split_fields(embed, "🔨【探底神針區】(主力低接)", hammer_picks, 'hammer')
+    # 2. 主升段飆股：取資金動能 (c5) 最強的前 3 檔
+    hot_picks = results.get('hot', [])[:3]
+    add_split_fields(embed, "🚀【強勢主升段】(動能最強 3 檔)", hot_picks, 'hot')
         
-    hot_picks = results.get('hot', [])[:10]
-    add_split_fields(embed, "🚀【強勢主升段】(踩油門飆股)", hot_picks, 'hot')
-        
-    sneaky_picks = results.get('sneaky', [])[:10]
-    add_split_fields(embed, "🎯【VCP 底部起漲第一根】(剛突破)", sneaky_picks, 'sneaky')
+    # 3. 底部突破：取布林通道壓縮最緊密的前 2 檔
+    sneaky_picks = results.get('sneaky', [])[:2]
+    add_split_fields(embed, "🎯【VCP 底部起漲】(壓縮最極致 2 檔)", sneaky_picks, 'sneaky')
+
+    # 4. 探底神針：取下影線比例最長的前 2 檔 (已強制要求爆量)
+    hammer_picks = results.get('hammer', [])[:2]
+    add_split_fields(embed, "🔨【探底神針區】(爆量且影線最長 2 檔)", hammer_picks, 'hammer')
 
     if not any([limit_picks, hammer_picks, hot_picks, sneaky_picks]):
         embed.add_field(name="⚠️ 掃描結果", value="今日大盤偏弱，無符合條件之強勢個股。", inline=False)
 
-    # 發送訊息
     if chart_file:
         await channel.send(file=chart_file, embed=embed)
     else:
@@ -300,7 +310,6 @@ async def send_night_report(channel, results):
 
 @tasks.loop(minutes=1)
 async def schedule_night():
-    # 強制使用台灣時間 (UTC+8) 判斷，避免伺服器時區問題導致沒發送
     tw_time = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
     now = tw_time.strftime("%H:%M")
     
@@ -320,7 +329,7 @@ async def night(ctx):
 async def on_ready():
     print(f'🌙 防爆版夜間雷達 {bot.user} 已上線！')
     if target_channel_id and (channel := bot.get_channel(target_channel_id)):
-        await channel.send(f"✅ **系統廣播**：夜間雷達(防爆字數版)已連線！每日 `{NIGHT_REPORT_TIME}` 發送含資金柱狀圖之報表。")
+        await channel.send(f"✅ **系統廣播**：夜間雷達(精華 10 檔版)已連線！每日 `{NIGHT_REPORT_TIME}` 發送嚴選起漲名單。")
     if not schedule_night.is_running(): schedule_night.start()
 
 bot.run(TOKEN)
