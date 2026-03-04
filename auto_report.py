@@ -29,7 +29,8 @@ NIGHT_REPORT_TIME = "20:00"
 # ==================================================
 
 # 解決 matplotlib 中文顯示亂碼的問題
-plt.rcParams['font.sans-serif'] = ['Microsoft JhengHei', 'PingFang HK', 'SimHei'] 
+# 加入了 Noto Sans CJK TC 等開源字體，並放在最前面優先讀取
+plt.rcParams['font.sans-serif'] = ['Noto Sans CJK TC', 'Noto Sans CJK JP', 'Microsoft JhengHei', 'PingFang HK', 'SimHei'] 
 plt.rcParams['axes.unicode_minus'] = False
 
 intents = discord.Intents.all()
