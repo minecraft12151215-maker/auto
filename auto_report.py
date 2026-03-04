@@ -6,8 +6,6 @@ import datetime
 import asyncio
 import requests
 from collections import Counter
-import matplotlib.pyplot as plt
-import matplotlib.font_manager as fm
 import os
 from dotenv import load_dotenv
 
@@ -23,39 +21,6 @@ if not TOKEN:
 target_channel_id = 1474765836907581471
 NIGHT_REPORT_TIME = "20:00"   
 # ==================================================
-
-# ==================================================
-# 🎨 終極中文字體解決方案 (自動修復損壞檔案+防崩潰版)
-# ==================================================
-font_path = "TaipeiSansTC.ttf"
-# 改用台灣開源「台北黑體」的穩定直連網址
-font_url = "https://raw.githubusercontent.com/Aetf/Taipei-Sans-TC/master/TaipeiSansTCBeta-Regular.ttf"
-
-try:
-    # 1. 檢查檔案是否損壞 (小於 1MB 絕對不是正常的 TTF 字體，代表載到錯誤網頁)
-    if os.path.exists(font_path) and os.path.getsize(font_path) < 1000000:
-        print("🗑️ 發現上次下載失敗的假檔案，正在清除...")
-        os.remove(font_path)
-
-    # 2. 如果沒有字體，就開始下載
-    if not os.path.exists(font_path):
-        print("📥 正在從開源庫下載【台北黑體】中文字體 (約 15MB)...")
-        response = requests.get(font_url, timeout=30)
-        response.raise_for_status() # 確保網頁回應是正常的 200 OK，不是 404
-        with open(font_path, "wb") as f:
-            f.write(response.content)
-        print("✅ 字體下載完成！")
-
-    # 3. 載入字體 (加入防護機制)
-    if os.path.exists(font_path):
-        fm.fontManager.addfont(font_path)
-        font_prop = fm.FontProperties(fname=font_path)
-        plt.rcParams['font.sans-serif'] = [font_prop.get_name()]
-        plt.rcParams['axes.unicode_minus'] = False
-        print("✅ 字體成功載入繪圖系統！")
-        
-except Exception as e:
-    print(f"⚠️ 字體設定發生錯誤，但不影響機器人運行: {e}")
 
 intents = discord.Intents.all()
 bot = commands.Bot(command_prefix='!', intents=intents)
@@ -189,7 +154,7 @@ def detect_momentum(df):
     except: return None
 
 async def scan_entire_market(ctx_or_channel):
-    msg = await ctx_or_channel.send("📡 **【AI 台股資金流向雷達掃描中】**\n正在獵捕今日強勢股與生成資金柱狀圖... (約 4~6 分鐘)")
+    msg = await ctx_or_channel.send("📡 **【AI 台股資金流向雷達掃描中】**\n正在獵捕今日強勢股... (約 4~6 分鐘)")
     tickers = update_stock_database()
     results = {'sneaky': [], 'hot': [], 'hammer': [], 'limit_up': []}
     
@@ -219,55 +184,10 @@ async def scan_entire_market(ctx_or_channel):
     return results
 
 # ==================================================
-# 🎨 自動產生資金流向柱狀圖
-# ==================================================
-def create_fund_flow_chart(all_picks):
-    industry_counts = Counter([item['industry'] for item in all_picks if item['industry'] not in ['未分類', '其他']])
-    top_industries = industry_counts.most_common(8) 
-    
-    if not top_industries:
-        return None
-        
-    industries = [x[0] for x in top_industries]
-    counts = [x[1] for x in top_industries]
-    
-    plt.figure(figsize=(9, 5), facecolor='#2b2d31') 
-    ax = plt.axes()
-    ax.set_facecolor('#2b2d31')
-    
-    bars = plt.bar(industries, counts, color='#3498db', edgecolor='#2980b9', width=0.6)
-    
-    plt.title('🌪️ 今日台股資金匯聚重心 (突破發動檔數)', fontsize=16, color='white', pad=15)
-    plt.xlabel('產業別', fontsize=12, color='white')
-    plt.ylabel('發動檔數', fontsize=12, color='white')
-    
-    ax.tick_params(colors='white', labelsize=11)
-    ax.spines['bottom'].set_color('white')
-    ax.spines['left'].set_color('white')
-    ax.spines['top'].set_visible(False)
-    ax.spines['right'].set_visible(False)
-    
-    for bar in bars:
-        yval = bar.get_height()
-        plt.text(bar.get_x() + bar.get_width()/2, yval + 0.1, int(yval), ha='center', va='bottom', color='white', fontweight='bold', fontsize=12)
-
-    plt.tight_layout()
-    chart_path = "fund_flow_chart.png"
-    plt.savefig(chart_path, dpi=120, bbox_inches='tight', facecolor=plt.gcf().get_facecolor())
-    plt.close()
-    
-    return chart_path
-
-# ==================================================
-# 🌙 報表發送與排版
+# 🌙 報表發送與排版 (純文字極速版)
 # ==================================================
 async def send_night_report(channel, results):
     all_picks = results.get('hammer', []) + results.get('hot', []) + results.get('sneaky', []) + results.get('limit_up', [])
-    
-    chart_file = None
-    chart_path = create_fund_flow_chart(all_picks)
-    if chart_path and os.path.exists(chart_path):
-        chart_file = discord.File(chart_path, filename="fund_flow_chart.png")
 
     tw_date = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
 
@@ -284,9 +204,6 @@ async def send_night_report(channel, results):
         flow_text = "今日無明顯資金集中之產業族群"
         
     embed.add_field(name="🌪️【今日強勢族群排行榜】", value=f"> {flow_text}\n", inline=False)
-    
-    if chart_file:
-        embed.set_image(url="attachment://fund_flow_chart.png")
 
     def make_row(item, row_type):
         link = f"https://tw.stock.yahoo.com/quote/{item['link_code']}"
@@ -304,7 +221,7 @@ async def send_night_report(channel, results):
         embed.add_field(name=base_name, value=content, inline=False)
 
     limit_picks = results.get('limit_up', [])[:3]
-    add_split_fields(embed, "⚡【強勢漲特區】(最強 3 檔)", limit_picks, 'limit_up')
+    add_split_fields(embed, "⚡【強勢漲停特區】(最強 3 檔)", limit_picks, 'limit_up')
 
     hot_picks = results.get('hot', [])[:3]
     add_split_fields(embed, "🚀【強勢主升段】(動能最強 3 檔)", hot_picks, 'hot')
@@ -318,10 +235,8 @@ async def send_night_report(channel, results):
     if not any([limit_picks, hammer_picks, hot_picks, sneaky_picks]):
         embed.add_field(name="⚠️ 掃描結果", value="今日大盤偏弱，無符合條件之強勢個股。", inline=False)
 
-    if chart_file:
-        await channel.send(file=chart_file, embed=embed)
-    else:
-        await channel.send(embed=embed)
+    # 直接發送純文字 Embed
+    await channel.send(embed=embed)
 
 @tasks.loop(minutes=1)
 async def schedule_night():
@@ -342,9 +257,9 @@ async def night(ctx):
 
 @bot.event
 async def on_ready():
-    print(f'🌙 防爆版夜間雷達 {bot.user} 已上線！')
+    print(f'🌙 極速純文字版夜間雷達 {bot.user} 已上線！')
     if target_channel_id and (channel := bot.get_channel(target_channel_id)):
-        await channel.send(f"✅ **系統廣播**：夜間雷達(精華 10 檔版)已連線！每日 `{NIGHT_REPORT_TIME}` 發送嚴選起漲名單。")
+        await channel.send(f"✅ **系統廣播**：夜間雷達(極速純文字版)已連線！每日 `{NIGHT_REPORT_TIME}` 發送嚴選起漲名單。")
     if not schedule_night.is_running(): schedule_night.start()
 
 bot.run(TOKEN)
