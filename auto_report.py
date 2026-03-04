@@ -25,31 +25,37 @@ NIGHT_REPORT_TIME = "20:00"
 # ==================================================
 
 # ==================================================
-# 🎨 終極中文字體解決方案 (全自動版，免手動下載)
+# 🎨 終極中文字體解決方案 (自動修復損壞檔案+防崩潰版)
 # ==================================================
-font_path = "NotoSansTC-Regular.ttf"
-# Google 開源字體的直接下載網址
-font_url = "https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC-Regular.ttf"
+font_path = "TaipeiSansTC.ttf"
+# 改用台灣開源「台北黑體」的穩定直連網址
+font_url = "https://raw.githubusercontent.com/Aetf/Taipei-Sans-TC/master/TaipeiSansTCBeta-Regular.ttf"
 
-# 如果雲端主機上沒有這個字體，就讓 Python 自動幫你抓下來
-if not os.path.exists(font_path):
-    print("📥 系統找不到中文字體，正在自動從 Google 下載中...")
-    try:
-        response = requests.get(font_url, timeout=15)
+try:
+    # 1. 檢查檔案是否損壞 (小於 1MB 絕對不是正常的 TTF 字體，代表載到錯誤網頁)
+    if os.path.exists(font_path) and os.path.getsize(font_path) < 1000000:
+        print("🗑️ 發現上次下載失敗的假檔案，正在清除...")
+        os.remove(font_path)
+
+    # 2. 如果沒有字體，就開始下載
+    if not os.path.exists(font_path):
+        print("📥 正在從開源庫下載【台北黑體】中文字體 (約 15MB)...")
+        response = requests.get(font_url, timeout=30)
+        response.raise_for_status() # 確保網頁回應是正常的 200 OK，不是 404
         with open(font_path, "wb") as f:
             f.write(response.content)
-        print("✅ 字體自動下載完成！")
-    except Exception as e:
-        print(f"❌ 字體下載失敗：{e}")
+        print("✅ 字體下載完成！")
 
-# 將字體強制註冊進 Matplotlib
-if os.path.exists(font_path):
-    fm.fontManager.addfont(font_path)
-    font_prop = fm.FontProperties(fname=font_path)
-    plt.rcParams['font.sans-serif'] = [font_prop.get_name()]
-    plt.rcParams['axes.unicode_minus'] = False
-else:
-    print("⚠️ 依然找不到字體，圖表可能會有亂碼。")
+    # 3. 載入字體 (加入防護機制)
+    if os.path.exists(font_path):
+        fm.fontManager.addfont(font_path)
+        font_prop = fm.FontProperties(fname=font_path)
+        plt.rcParams['font.sans-serif'] = [font_prop.get_name()]
+        plt.rcParams['axes.unicode_minus'] = False
+        print("✅ 字體成功載入繪圖系統！")
+        
+except Exception as e:
+    print(f"⚠️ 字體設定發生錯誤，但不影響機器人運行: {e}")
 
 intents = discord.Intents.all()
 bot = commands.Bot(command_prefix='!', intents=intents)
@@ -141,7 +147,7 @@ def detect_momentum(df):
         is_red_k = body > 0
         prev_vol_ma5 = df['VolMA5'].iloc[-2]
         
-        # 爆量條件：今日成交量 >= 昨天的5日均量 1.5 倍
+        # 爆量條件
         is_vol_surge = today['Volume'] >= (prev_vol_ma5 * 1.5)
         
         pct_change = (today['Close'] - prev_day['Close']) / prev_day['Close']
@@ -165,22 +171,17 @@ def detect_momentum(df):
         if is_limit_up and is_vol_surge:
             res['type'] = 'limit_up'; res['stop_loss'] = res['low']; return res
 
-        # 必須是紅K，如果連紅K都不是直接淘汰
         if not is_red_k: return None
-        
-        # 多頭排列基本要求
         if c5 < 5.0 or today['Close'] < today['MA60'] or today['MA20'] < today['MA60']: return None
 
-        # 🚨 探底神針強制要求爆量條件
+        # 🚨 探底神針強制要求爆量
         if is_hammer and is_vol_surge: 
             res['type'] = 'hammer'; res['stop_loss'] = res['low']; return res
             
         if not is_vol_surge: return None
 
-        # 底部突破 VCP
         if -0.05 <= ma20_dist <= 0.08 and today['BandWidth'] <= 15.0: 
             res['type'] = 'sneaky'; res['stop_loss'] = res['open']; return res
-        # 強勢主升段
         elif 0.08 < ma20_dist <= 0.20 and c5 > 15.0: 
             res['type'] = 'hot'; res['stop_loss'] = res['ma5']; return res
             
@@ -268,7 +269,6 @@ async def send_night_report(channel, results):
     if chart_path and os.path.exists(chart_path):
         chart_file = discord.File(chart_path, filename="fund_flow_chart.png")
 
-    # 🟢 修正警告：使用 datetime.now(timezone.utc)
     tw_date = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
 
     embed = discord.Embed(
@@ -304,7 +304,7 @@ async def send_night_report(channel, results):
         embed.add_field(name=base_name, value=content, inline=False)
 
     limit_picks = results.get('limit_up', [])[:3]
-    add_split_fields(embed, "⚡【強勢漲停特區】(最強 3 檔)", limit_picks, 'limit_up')
+    add_split_fields(embed, "⚡【強勢漲特區】(最強 3 檔)", limit_picks, 'limit_up')
 
     hot_picks = results.get('hot', [])[:3]
     add_split_fields(embed, "🚀【強勢主升段】(動能最強 3 檔)", hot_picks, 'hot')
@@ -325,7 +325,6 @@ async def send_night_report(channel, results):
 
 @tasks.loop(minutes=1)
 async def schedule_night():
-    # 🟢 修正警告：使用 datetime.now(timezone.utc)
     tw_time = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     now = tw_time.strftime("%H:%M")
     
