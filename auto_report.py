@@ -7,31 +7,49 @@ import asyncio
 import requests
 from collections import Counter
 import matplotlib.pyplot as plt
+import matplotlib.font_manager as fm
 import os
 from dotenv import load_dotenv
 
-# 載入 .env 檔案 (在 Railway 上執行時，這行不會報錯，會自動去抓 Railway 後台的變數)
+# 載入 .env 檔案
 load_dotenv()
 
 # ================= 絕對必填設定區 =================
-# 1. 透過環境變數安全讀取 Token (請在 .env 或 Railway 後台設定 DISCORD_TOKEN)
 TOKEN = os.getenv('DISCORD_TOKEN')
 
-# 安全機制：如果抓不到 Token，直接停止執行並報錯
 if not TOKEN:
     raise ValueError("❌ 找不到 DISCORD_TOKEN！請確認 .env 檔案或 Railway 環境變數是否已設定。")
 
-# 2. 發送頻道 ID
-target_channel_id = 1474765836907581471 # 請填入數字，不加引號
-
-# 3. 自動播報時間設定 (24小時制，台灣時間)
+target_channel_id = 1474765836907581471
 NIGHT_REPORT_TIME = "20:00"   
 # ==================================================
 
-# 解決 matplotlib 中文顯示亂碼的問題
-# 加入了 Noto Sans CJK TC 等開源字體，並放在最前面優先讀取
-plt.rcParams['font.sans-serif'] = ['Noto Sans CJK TC', 'Noto Sans CJK JP', 'Microsoft JhengHei', 'PingFang HK', 'SimHei'] 
-plt.rcParams['axes.unicode_minus'] = False
+# ==================================================
+# 🎨 終極中文字體解決方案 (全自動版，免手動下載)
+# ==================================================
+font_path = "NotoSansTC-Regular.ttf"
+# Google 開源字體的直接下載網址
+font_url = "https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC-Regular.ttf"
+
+# 如果雲端主機上沒有這個字體，就讓 Python 自動幫你抓下來
+if not os.path.exists(font_path):
+    print("📥 系統找不到中文字體，正在自動從 Google 下載中...")
+    try:
+        response = requests.get(font_url, timeout=15)
+        with open(font_path, "wb") as f:
+            f.write(response.content)
+        print("✅ 字體自動下載完成！")
+    except Exception as e:
+        print(f"❌ 字體下載失敗：{e}")
+
+# 將字體強制註冊進 Matplotlib
+if os.path.exists(font_path):
+    fm.fontManager.addfont(font_path)
+    font_prop = fm.FontProperties(fname=font_path)
+    plt.rcParams['font.sans-serif'] = [font_prop.get_name()]
+    plt.rcParams['axes.unicode_minus'] = False
+else:
+    print("⚠️ 依然找不到字體，圖表可能會有亂碼。")
 
 intents = discord.Intents.all()
 bot = commands.Bot(command_prefix='!', intents=intents)
@@ -150,14 +168,13 @@ def detect_momentum(df):
         # 必須是紅K，如果連紅K都不是直接淘汰
         if not is_red_k: return None
         
-        # 多頭排列基本要求 (排除弱勢反彈)
+        # 多頭排列基本要求
         if c5 < 5.0 or today['Close'] < today['MA60'] or today['MA20'] < today['MA60']: return None
 
-        # 🚨 第四點修正：探底神針現在「強制要求」必須具備爆量條件 (is_vol_surge)
+        # 🚨 探底神針強制要求爆量條件
         if is_hammer and is_vol_surge: 
             res['type'] = 'hammer'; res['stop_loss'] = res['low']; return res
             
-        # 如果不是探底神針，其餘型態也一律要求必須爆量發動
         if not is_vol_surge: return None
 
         # 底部突破 VCP
@@ -241,7 +258,7 @@ def create_fund_flow_chart(all_picks):
     return chart_path
 
 # ==================================================
-# 🌙 報表發送與排版 (✨ 嚴選最強 10 檔精華版)
+# 🌙 報表發送與排版
 # ==================================================
 async def send_night_report(channel, results):
     all_picks = results.get('hammer', []) + results.get('hot', []) + results.get('sneaky', []) + results.get('limit_up', [])
@@ -251,7 +268,8 @@ async def send_night_report(channel, results):
     if chart_path and os.path.exists(chart_path):
         chart_file = discord.File(chart_path, filename="fund_flow_chart.png")
 
-    tw_date = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
+    # 🟢 修正警告：使用 datetime.now(timezone.utc)
+    tw_date = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
 
     embed = discord.Embed(
         title=f"🌙 {tw_date} AI 台股資金流向與起漲雷達", 
@@ -285,19 +303,15 @@ async def send_night_report(channel, results):
         content = "".join([make_row(item, row_type) for item in picks])
         embed.add_field(name=base_name, value=content, inline=False)
 
-    # 1. 漲停股：取成交量最大的前 3 檔
     limit_picks = results.get('limit_up', [])[:3]
     add_split_fields(embed, "⚡【強勢漲停特區】(最強 3 檔)", limit_picks, 'limit_up')
 
-    # 2. 主升段飆股：取資金動能 (c5) 最強的前 3 檔
     hot_picks = results.get('hot', [])[:3]
     add_split_fields(embed, "🚀【強勢主升段】(動能最強 3 檔)", hot_picks, 'hot')
         
-    # 3. 底部突破：取布林通道壓縮最緊密的前 2 檔
     sneaky_picks = results.get('sneaky', [])[:2]
     add_split_fields(embed, "🎯【VCP 底部起漲】(壓縮最極致 2 檔)", sneaky_picks, 'sneaky')
 
-    # 4. 探底神針：取下影線比例最長的前 2 檔 (已強制要求爆量)
     hammer_picks = results.get('hammer', [])[:2]
     add_split_fields(embed, "🔨【探底神針區】(爆量且影線最長 2 檔)", hammer_picks, 'hammer')
 
@@ -311,7 +325,8 @@ async def send_night_report(channel, results):
 
 @tasks.loop(minutes=1)
 async def schedule_night():
-    tw_time = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    # 🟢 修正警告：使用 datetime.now(timezone.utc)
+    tw_time = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     now = tw_time.strftime("%H:%M")
     
     if now == NIGHT_REPORT_TIME and target_channel_id:
